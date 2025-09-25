@@ -1,0 +1,260 @@
+<!doctype html>
+<html lang="id">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Predictor Lawan — Magic Chess GoGo (Simple HTML Tool)</title>
+<style>
+  body{font-family:system-ui,-apple-system,Segoe UI,Roboto,"Helvetica Neue",Arial;background:#f7f7f8;color:#111;padding:18px}
+  h1{font-size:18px;margin:0 0 12px}
+  label{display:block;margin-top:10px;font-size:13px}
+  input, select, textarea, button{font-size:13px;padding:8px;border:1px solid #bbb;border-radius:6px;width:100%;box-sizing:border-box}
+  .row{display:flex;gap:8px}
+  .col{flex:1}
+  .small{width:120px}
+  .rounds{margin-top:14px;border-top:1px solid #e0e0e0;padding-top:12px}
+  table{width:100%;border-collapse:collapse;margin-top:8px}
+  th,td{padding:6px;border:1px solid #ddd;text-align:left;font-size:13px}
+  .actions{margin-top:10px;display:flex;gap:8px}
+  .muted{color:#666;font-size:12px;margin-top:6px}
+  pre{background:#fff;padding:8px;border-radius:6px;border:1px solid #e6e6e6;overflow:auto}
+</style>
+</head>
+<body>
+
+<h1>Predictor Lawan — Magic Chess GoGo (versi sederhana)</h1>
+
+<label>Nama kamu (persis seperti muncul di pairings)</label>
+<input id="youName" value="Player1" />
+
+<label>Daftar pemain (pisahkan koma). Tool akan gunakan daftar ini untuk dropdown.</label>
+<input id="playersList" value="Player1,Hana,Zake,Mira,Ken,Rafi,Dina,Budi" />
+
+<div class="actions">
+  <button id="loadSample">Muat contoh sample</button>
+  <button id="clearRounds">Hapus semua ronde</button>
+</div>
+
+<div class="rounds">
+  <label>Tambah / edit ronde (masukkan pasangan format: A-B, C-D, E-F ...)</label>
+  <div class="row" style="margin-top:6px">
+    <input id="roundInput" placeholder="Contoh: Player1-Hana, Zake-Mira, Ken-Rafi, Dina-Budi" />
+    <button id="addRound" class="small">Simpan ronde</button>
+  </div>
+
+  <div class="muted">Setiap kali menekan "Simpan ronde" tool akan menambah ronde berikutnya secara berurutan (Ronde 1, Ronde 2, ...).</div>
+
+  <div style="margin-top:12px">
+    <button id="predictNext">Prediksi lawan untuk ronde berikutnya</button>
+    <button id="predictSeveral">Prediksi beberapa ronde (hanya bila data diperlukan tersedia)</button>
+  </div>
+
+  <div id="roundTableArea"></div>
+
+  <div style="margin-top:12px">
+    <label>Hasil prediksi</label>
+    <pre id="predictionArea">(belum ada prediksi)</pre>
+  </div>
+</div>
+
+<script>
+/*
+Rules implemented:
+- Ronde 1: kamu vs O1 (opponent round1)
+- Ronde 2: kamu vs Zake (opponent round2)
+- Untuk r >= 3:
+  - Jika r ganjil: lawanmu pada ronde r = lawan O1 pada ronde (r-1)
+  - Jika r genap: lawanmu pada ronde r = lawan Zake pada ronde (r-1)
+Tool menyimpan ronde yang dimasukkan pengguna (pairings per ronde).
+*/
+const rounds = []; // array of {pairs: [{a,b}, ...], rawText}
+const roundTableArea = document.getElementById('roundTableArea');
+const predictionArea = document.getElementById('predictionArea');
+const youNameInput = document.getElementById('youName');
+const playersListInput = document.getElementById('playersList');
+
+function parsePairs(text) {
+  // Accept format "A-B, C-D, E-F" (spaces optional). Returns array of {a,b}
+  if (!text || !text.trim()) return [];
+  const parts = text.split(',');
+  const pairs = [];
+  for (let p of parts) {
+    p = p.trim();
+    if (!p) continue;
+    const dashIndex = p.indexOf('-');
+    if (dashIndex < 0) {
+      // attempt whitespace separated
+      const toks = p.split(/\s+/);
+      if (toks.length === 2) pairs.push({a: toks[0].trim(), b: toks[1].trim()});
+      else continue;
+    } else {
+      const a = p.slice(0,dashIndex).trim();
+      const b = p.slice(dashIndex+1).trim();
+      if (a && b) pairs.push({a,b});
+    }
+  }
+  return pairs;
+}
+
+function addRoundFromInput() {
+  const raw = document.getElementById('roundInput').value;
+  const pairs = parsePairs(raw);
+  if (!pairs.length) {
+    alert('Format pasangan tidak valid atau kosong.');
+    return;
+  }
+  rounds.push({pairs, rawText: raw});
+  document.getElementById('roundInput').value = '';
+  renderRounds();
+}
+
+function renderRounds() {
+  if (!rounds.length) {
+    roundTableArea.innerHTML = '<div class="muted">Belum ada ronde tercatat.</div>';
+    return;
+  }
+  let html = '<table><thead><tr><th>Ronde</th><th>Pairings</th><th>Lawan Anda</th></tr></thead><tbody>';
+  const you = youNameInput.value.trim();
+  for (let i=0;i<rounds.length;i++) {
+    const r = rounds[i];
+    const roundNum = i+1;
+    const pairsText = r.pairs.map(p=>p.a + ' — ' + p.b).join(' , ');
+    const opp = findOpponentForYouInRound(roundNum);
+    html += `<tr><td>${roundNum}</td><td>${escapeHtml(pairsText)}</td><td>${opp?escapeHtml(opp):'<span style="color:#888">tidak bertemu</span>'}</td></tr>`;
+  }
+  html += '</tbody></table>';
+  roundTableArea.innerHTML = html;
+}
+
+function escapeHtml(s){ return (s+'').replace(/[&<>"]/g,c=>({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;' }[c])); }
+
+function findOpponentForYouInRound(roundNumber) {
+  const idx = roundNumber - 1;
+  if (idx<0 || idx>=rounds.length) return null;
+  const you = youNameInput.value.trim();
+  const pairs = rounds[idx].pairs;
+  for (const p of pairs) {
+    if (p.a === you) return p.b;
+    if (p.b === you) return p.a;
+  }
+  return null;
+}
+
+function findOpponentOf(playerName, roundNumber) {
+  const idx = roundNumber - 1;
+  if (idx<0 || idx>=rounds.length) return null;
+  const pairs = rounds[idx].pairs;
+  for (const p of pairs) {
+    if (p.a === playerName) return p.b;
+    if (p.b === playerName) return p.a;
+  }
+  return null;
+}
+
+function predictNextOpponent() {
+  const you = youNameInput.value.trim();
+  if (!you) { predictionArea.textContent = 'Masukkan nama kamu terlebih dahulu.'; return; }
+  if (rounds.length < 2) { predictionArea.textContent = 'Perlu minimal 2 ronde tercatat (untuk O1 dan Zake).'; return; }
+
+  const O1 = findOpponentForYouInRound(1);
+  const Zake = findOpponentForYouInRound(2);
+  if (!O1) { predictionArea.textContent = 'Tidak ditemukan lawanmu pada ronde 1 (O1). Pastikan pairings ronde 1 mencantumkan namamu.'; return; }
+  if (!Zake) { predictionArea.textContent = 'Tidak ditemukan lawanmu pada ronde 2 (Zake). Pastikan pairings ronde 2 mencantumkan namamu.'; return; }
+
+  const nextRoundIndex = rounds.length + 1; // ordinal number of next round
+  // Rule application:
+  // if nextRoundIndex >=3:
+  //  - if odd -> opponent = opponent_of(O1) at round (nextRoundIndex - 1)
+  //  - if even -> opponent = opponent_of(Zake) at round (nextRoundIndex - 1)
+  if (nextRoundIndex < 3) {
+    predictionArea.textContent = 'Next round < 3 — tidak ada aturan prediksi tambahan.';
+    return;
+  }
+  const prevRoundToCheck = nextRoundIndex - 1;
+  let predicted = null;
+  if (nextRoundIndex % 2 === 1) {
+    // odd
+    predicted = findOpponentOf(O1, prevRoundToCheck);
+    if (!predicted) {
+      predictionArea.textContent = `Gagal prediksi: tidak ditemukan lawan ${O1} pada ronde ${prevRoundToCheck}. Pastikan ronde ${prevRoundToCheck} tercatat.`;
+      return;
+    }
+  } else {
+    // even
+    predicted = findOpponentOf(Zake, prevRoundToCheck);
+    if (!predicted) {
+      predictionArea.textContent = `Gagal prediksi: tidak ditemukan lawan ${Zake} pada ronde ${prevRoundToCheck}. Pastikan ronde ${prevRoundToCheck} tercatat.`;
+      return;
+    }
+  }
+
+  predictionArea.textContent = `Next round (Ronde ${nextRoundIndex}) -> Prediksi lawanmu: ${predicted}\n\nDetil:\n- O1 (lawannya ronde1): ${O1}\n- Zake (lawannya ronde2): ${Zake}\n- Menggunakan pasangan ronde ${prevRoundToCheck} untuk lookup.`;
+}
+
+function predictSeveralRounds() {
+  // attempt to predict several future rounds sequentially using available recorded rounds.
+  // Will only predict up to the point where needed lookup round exists.
+  const you = youNameInput.value.trim();
+  if (!you) { predictionArea.textContent = 'Masukkan nama kamu terlebih dahulu.'; return; }
+  if (rounds.length < 2) { predictionArea.textContent = 'Perlu minimal 2 ronde tercatat (untuk O1 dan Zake).'; return; }
+  const O1 = findOpponentForYouInRound(1);
+  const Zake = findOpponentForYouInRound(2);
+  if (!O1 || !Zake) { predictionArea.textContent = 'O1 atau Zake tidak lengkap.'; return; }
+
+  // We'll predict next N rounds where N = (jumlah recorded rounds) as a safe upper bound,
+  // but stop when lookup requires a round not recorded.
+  const maxPredictions = 10;
+  const predictions = [];
+  // We'll build an index: recorded rounds provide confirmed pairings. For predicting round r we need to lookup opponent_of(O1 or Zake) in round r-1.
+  for (let offset=1; offset<=maxPredictions; offset++) {
+    const r = rounds.length + offset; // round number to predict
+    const prev = r - 1;
+    let predicted = null;
+    if (r < 3) break;
+    if (r % 2 === 1) {
+      // need opponent_of(O1) in round prev
+      predicted = findOpponentOf(O1, prev);
+      if (!predicted) break; // can't continue
+    } else {
+      predicted = findOpponentOf(Zake, prev);
+      if (!predicted) break;
+    }
+    predictions.push({round: r, opponent: predicted});
+    // NOTE: we do not append new pairings to 'rounds' array because predictions are hypothetical.
+  }
+
+  if (!predictions.length) {
+    predictionArea.textContent = 'Tidak dapat memprediksi ronde tambahan dengan data yang ada. Pastikan ronde sebelumnya tercatat.';
+    return;
+  }
+  let out = predictions.map(p => `Ronde ${p.round} -> ${p.opponent}`).join('\n');
+  out = `Prediksi berurutan berdasarkan data saat ini:\n${out}\n\nCatatan: prediksi berhenti saat tool memerlukan data pasangan yang belum tercatat.`;
+  predictionArea.textContent = out;
+}
+
+document.getElementById('addRound').addEventListener('click', addRoundFromInput);
+document.getElementById('predictNext').addEventListener('click', predictNextOpponent);
+document.getElementById('predictSeveral').addEventListener('click', predictSeveralRounds);
+document.getElementById('loadSample').addEventListener('click', ()=>{
+  // load example rounds that match scenario described in conversation
+  rounds.length = 0;
+  rounds.push({rawText:'Player1-Hana, Zake-Mira, Ken-Rafi, Dina-Budi', pairs: parsePairs('Player1-Hana, Zake-Mira, Ken-Rafi, Dina-Budi')});
+  rounds.push({rawText:'Player1-Zake, Hana-Ken, Mira-Dina, Rafi-Budi', pairs: parsePairs('Player1-Zake, Hana-Ken, Mira-Dina, Rafi-Budi')});
+  rounds.push({rawText:'Player1-Ken, Zake-Mira, Hana-Rafi, Dina-Budi', pairs: parsePairs('Player1-Ken, Zake-Mira, Hana-Rafi, Dina-Budi')});
+  rounds.push({rawText:'Player1-Mira, Zake-Dina, Hana-Budi, Ken-Rafi', pairs: parsePairs('Player1-Mira, Zake-Dina, Hana-Budi, Ken-Rafi')});
+  renderRounds();
+  predictionArea.textContent = '(sample dimuat) tekan "Prediksi lawan untuk ronde berikutnya"';
+});
+document.getElementById('clearRounds').addEventListener('click', ()=>{
+  if (!confirm('Hapus semua ronde?')) return;
+  rounds.length = 0;
+  renderRounds();
+  predictionArea.textContent = '(dikosongkan)';
+});
+
+// render initially
+renderRounds();
+
+</script>
+</body>
+</html>
